@@ -133,6 +133,18 @@ class Agent:
         self.skills = load_skills(skills_dir)
         self.tools = {t.name: t for t in tools}
 
+        # —— 安全校验③：重名/保留名直接拒绝构造。
+        # 重名会让后一个工具静默覆盖前一个；叫 tool_search 的工具永远走不到 _execute 的
+        # 用户工具分支（内部实现优先），叫 load_skill 会被下一行静默替换。都是"静默降级"，必须报错。 ——
+        if len(self.tools) != len(tools):
+            dup = sorted({t.name for t in tools if sum(1 for x in tools if x.name == t.name) > 1})
+            raise ValueError(f"重名工具会被静默覆盖: {', '.join(dup)}")
+        reserved = {"tool_search"} | ({"load_skill"} if self.skills else set())
+        clash = sorted(n for n in self.tools if n in reserved)
+        if clash:
+            raise ValueError(
+                f"这些工具名被框架保留（内部实现优先，用户工具会被静默屏蔽）: {', '.join(clash)}")
+
         # —— 渐进披露：系统提示只放 skill 的一行描述，load_skill 按需加载全文 ——
         if self.skills:
             self.tools["load_skill"] = Tool(
@@ -218,10 +230,14 @@ class Agent:
             done[c.id] = self._result(
                 c, f"Too many tool calls in one turn (limit {limit}); this did not run.", error=True)
         reads = [c for c in calls[:limit] if not (self.tools.get(c.name) and self.tools[c.name].writes)]
-        if reads:
+        if len(reads) > 1:
             with ThreadPoolExecutor(max_workers=min(8, len(reads))) as pool:
                 for c, res in zip(reads, pool.map(self._execute, reads)):
                     done[c.id] = res
+        elif reads:
+            # 单条只读调用直接跑：为它建/拆线程池的开销比工具本身大一个数量级
+            # （本机实测 _execute 0.003 ms vs 建+拆池 2.0 ms，见 notes/five-questions-2026-12-04.md 第 1 条）。
+            done[reads[0].id] = self._execute(reads[0])
         for c in calls:
             if c.id not in done:
                 done[c.id] = self._execute(c)   # 写操作逐个、按模型给定顺序
