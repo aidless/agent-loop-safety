@@ -148,3 +148,5 @@ That matches the kit's result-directory shape so you can feed in your own runs. 
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
+
+[Earlier technical notes and dated results](https://github.com/aidless/agent-loop-safety/blob/4e6a9c2809e71cf0329d74d834ff131d50e2e846/README_EN.md)

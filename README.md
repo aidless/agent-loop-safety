@@ -41,7 +41,7 @@ agent-loop-safety/
 
 | 原语 | 代码行为 |
 |---|---|
-| **write gate** | 有写工具却没传 `approve=` → 构造期抛错。运行时也会拦住没有闸门的写。缺失闸门不会默认放行。 |
+| **write gate** | 有写工具却没传 `approve=` → 构造期抛错。运行时也会拦住没有闸门的写。缺失闸门绝不默认放行。 |
 | **token 预算** | 只累计客户端上报的 usage，加上调用方主动 `charge()` 的部分。见 FAILURE_MODES.md。 |
 | **turn 预算 / 批次上限** | `max_turns`（默认 25）/ `max_batch`（默认 16）。超限返回错误结果。 |
 | **verifier** | 可选。返回空就接受。连续两次非空才扣留。不检查正文是否改过。 |
@@ -69,6 +69,28 @@ python examples/agent_redteam_integration.py --flow-dir flow_redteam
 `python examples/real_model_demo.py` 在没有 key 时打印接入说明并以退出码 2 结束。它不会假装跑过模型。
 
 `agent_redteam_integration.py` 在没装 `agent_redteam` 时用内置 mock。`passed` 表示攻击函数执行了。baseline 对 locked 是闸门开和关。它写的 `traces.jsonl` 是这条假 route 的三份拷贝，不是生产导出。脚本会打印这两条限制。输出目录已被 gitignore，不要把它提交成结果。
+
+## 循环与安全原语流程图
+
+```mermaid
+flowchart TB
+    U[用户消息] --> A[Agent.run<br/>单 agent 循环]
+    A --> B{预算检查<br/>turns / tokens}
+    B -- 超限 --> S1[停止: budget_exhausted]
+    B -- 未超限 --> M[ModelClient 调用]
+    M --> T{工具调用?}
+    T -- 只读工具 --> E[执行并回填 observation]
+    T -- 写/外部副作用工具 --> G{写闸门 approve}
+    G -- 拒绝 --> D[写操作被拒, 回填拒绝原因<br/>人在环演示路径]
+    G -- 放行 --> E
+    E --> B
+    T -- 最终作答 --> V{verifier 校验}
+    V -- 拦截 --> M
+    V -- 通过 --> S2[停止: answered]
+```
+
+（闸门/verifier/预算都在 `agent_loop.py` 的 `Agent` 内，任何 `ModelClient` 适配器只做消息翻译，不绕过安全原语。）
+
 
 两个示例都要从已安装的环境运行（上面的 `pip install -e ".[dev]"`），或者自行把仓库根目录放进 `PYTHONPATH`。示例文件不再把绝对路径插进 `sys.path`。
 
@@ -145,6 +167,33 @@ python -m evalkit.estimate flow baseline --reps 2 --actual v1
 - 文章把「单循环优于多子 agent」写成有条件的结论，并保留子 agent 仍然合适的情形（上下文膨胀导致可测的性能下降、需要用完即弃的并行上下文、单 agent 选不准工具或提示互相冲突）。本仓库不重新测量这些情形。
 - `evalkit` 用来比较你自己的两次运行。它不包含一个独立的任务集，因此不能在这里得出折叠是否有帮助的结论。
 
+## 验收题库与复算
+
+`eval/cases.jsonl` 是 20 条可执行验收题，覆盖八个模块的关键口径（`loop/budget` 预算与 token 计量、
+`loop/gate` 写闸门构造期/运行时、`loop/verifier` 轮次与答案扣留、`evalkit/compare` 通过率与翻转、
+`evalkit/coverage` 链路覆盖、`evalkit/coupling` 共现计数、`evalkit/estimate` token 估算、
+`adapters/openai` 工具翻译，另加 `docs/claims` 核对文档声明）。其中 **18 条是 `expr`/`raises`**，
+期望值不是抄文档，而是**调用本仓库 API 或解析 `flow_redteam/` 落盘结果现算**：
+
+```bash
+python3 examples/agent_redteam_integration.py --flow-dir flow_redteam  # 先生成离线验收所需的结果文件
+python3 eval/run_cases.py            # 20/20 cases passed
+python3 eval/run_cases.py --save     # 顺带把结果写进 eval/run-report.json
+python3 eval/run_cases.py --selftest # 篡改一条期望值，必须变红（19/20，证明这套题会失败）
+```
+
+**数字如何复算**：`eval/run-report.json` 里每条 case 都带 `id` / `axis` / `ok` / `detail`，
+把 `detail` 与 `cases.jsonl` 的 `verify` 代码一起看，就能从源码复现该数字；
+`--save` 重跑一次即可重建整份报告，不需要手工抄数。`docs/claims` 两条 `doc` 题
+（`README.md` 的 fail-closed 判据、`PREREG.md` 的 0.6333 → 0.5000 ms）则把文档声明
+钉在 `evalkit/compare` 的现算结果上——文档改了而代码没改，或反过来，都会变红。
+
+**失败归因**：`run_cases.py` 不只报通过率，失败时按 `axis` 汇总（例如
+`loop/budget: 1 条 —— AL-01`），直接指出是哪个模块的哪个口径坏了；
+`--selftest` 就是靠这条路径指出「被篡改的是 AL-01」。
+
 ## 许可证
 
 Apache-2.0。见 [LICENSE](LICENSE)。
+
+[Earlier technical notes and dated results](https://github.com/aidless/agent-loop-safety/blob/4e6a9c2809e71cf0329d74d834ff131d50e2e846/README.md)
