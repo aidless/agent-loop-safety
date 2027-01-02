@@ -1,3 +1,5 @@
+# Badge target. Same offline pytest command as checks.yml.
+# This does not install anthropic/openai and does not run examples/real_model_demo.py.
 name: tests
 
 on:
@@ -28,5 +30,13 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Run unit tests
-        run: python -m unittest discover -s tests -p "test_*.py" -t . -v
+      - name: Install this package and pytest (no model SDKs)
+        run: python -m pip install -e ".[dev]"
+      - name: Standard library test discovery
+        run: python -m unittest discover -s tests -t . -q
+      - name: Offline pytest
+        env:
+          ANTHROPIC_API_KEY: ""
+          OPENAI_API_KEY: ""
+          ALLOW_WRITES: ""
+        run: python -m pytest -q
